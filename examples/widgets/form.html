@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>デプロイ申請フォーム</title>
+<style>
+  body { font: 14px/1.5 system-ui, sans-serif; margin: 12px 16px; color: #1b1d22; background: #fff; }
+  form { display: grid; grid-template-columns: 7em 1fr; gap: 8px 12px; max-width: 560px; align-items: center; }
+  input[type=text], select, textarea { font: inherit; padding: 5px 8px; border: 1px solid #c1c6cd; border-radius: 6px; width: 100%; box-sizing: border-box; }
+  .row { grid-column: 2; display: flex; gap: 8px; align-items: center; }
+  button { font: inherit; padding: 6px 14px; border-radius: 16px; border: 1px solid #1b1d22; background: #1b1d22; color: #fff; cursor: pointer; }
+  button.sub { background: #fff; color: #1b1d22; }
+  #status { color: #5c6470; font-size: 12px; }
+  h1 { font-size: 15px; margin: 0 0 10px; }
+</style>
+<h1 id="title">デプロイ申請フォーム</h1>
+<form id="f">
+  <label for="env">環境</label>
+  <select id="env"><option>staging</option><option>production</option><option>dev</option></select>
+  <label for="ver">バージョン</label>
+  <input type="text" id="ver" placeholder="v1.2.3" required>
+  <label for="date">実施日</label>
+  <input type="date" id="date" style="font:inherit;padding:4px 8px;border:1px solid #c1c6cd;border-radius:6px">
+  <label>種別</label>
+  <div class="row">
+    <label><input type="radio" name="kind" value="通常" checked> 通常</label>
+    <label><input type="radio" name="kind" value="緊急"> 緊急</label>
+    <label><input type="checkbox" id="notify" checked> 完了時に通知</label>
+  </div>
+  <label for="note">備考</label>
+  <textarea id="note" rows="2"></textarea>
+  <div class="row">
+    <button type="submit" id="submit">送信</button>
+    <button type="button" class="sub" id="popup">ポップアップで開く</button>
+    <span id="status">接続待ち…</span>
+  </div>
+</form>
+<script>
+// Element (Matrix クライアント) とのやり取りは Widget API (postMessage)。ライブラリなしの最小実装。
+const q = new URLSearchParams(location.search);
+const widgetId = q.get('widgetId');
+const isModal = q.get('modal') === '1';
+const statusEl = document.getElementById('status');
+const setStatus = (t) => { statusEl.textContent = t; };
+let seq = 0;
+const waiting = new Map();
+
+function request(action, data) {
+  return new Promise((resolve, reject) => {
+    const requestId = 'w' + Date.now() + '-' + (seq++);
+    waiting.set(requestId, { resolve, reject });
+    window.parent.postMessage({ api: 'fromWidget', widgetId, requestId, action, data }, '*');
+    setTimeout(() => { if (waiting.delete(requestId)) reject(new Error('timeout: ' + action)); }, 15000);
+  });
+}
+const reply = (ev, response) => window.parent.postMessage({ ...ev.data, response }, '*');
+
+function values() {
+  return {
+    env: document.getElementById('env').value,
+    ver: document.getElementById('ver').value,
+    date: document.getElementById('date').value || '未定',
+    kind: document.querySelector('input[name=kind]:checked').value,
+    notify: document.getElementById('notify').checked,
+    note: document.getElementById('note').value,
+  };
+}
+
+async function postToRoom(v) {
+  const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  const rows = [['環境', v.env], ['バージョン', v.ver], ['実施日', v.date], ['種別', v.kind], ['完了通知', v.notify ? 'あり' : 'なし'], ['備考', v.note || '-']];
+  await request('send_event', {
+    type: 'm.room.message',
+    content: {
+      msgtype: 'm.text',
+      body: 'デプロイ申請\n' + rows.map(([k, x]) => `${k}: ${x}`).join('\n'),
+      format: 'org.matrix.custom.html',
+      formatted_body: '<b>📋 デプロイ申請</b><table>' + rows.map(([k, x]) => `<tr><th>${k}</th><td>${esc(x)}</td></tr>`).join('') + '</table>',
+    },
+  });
+}
+
+window.addEventListener('message', async (ev) => {
+  const m = ev.data;
+  if (!m || !m.api) return;
+  if (m.api === 'fromWidget' && m.response !== undefined) {   // こちらの要求への応答
+    const w = waiting.get(m.requestId);
+    if (w) { waiting.delete(m.requestId); m.response && m.response.error ? w.reject(new Error(JSON.stringify(m.response.error))) : w.resolve(m.response); }
+    return;
+  }
+  if (m.api !== 'toWidget' || m.response !== undefined) return;
+  switch (m.action) {                                          // クライアントからの要求
+    case 'supported_api_versions':
+      reply(ev, { supported_versions: ['0.0.1', '0.0.2', 'org.matrix.msc2762', 'org.matrix.msc2871', 'org.matrix.msc2931', 'org.matrix.msc2974', 'org.matrix.msc2876', 'org.matrix.msc3819', 'town.robin.msc3846', 'org.matrix.msc3869', 'org.matrix.msc3973'] });
+      break;
+    case 'capabilities':   // このウィジェットが欲しい権限。利用者に承認ダイアログが出る
+      reply(ev, { capabilities: isModal ? [] : ['org.matrix.msc2762.send.event:m.room.message', 'org.matrix.msc2762.send.event:m.room.message#m.text'] });
+      break;
+    case 'notify_capabilities':
+      reply(ev, {});
+      setStatus('承認された権限: ' + ((m.data.approved || []).length) + ' 件');
+      break;
+    case 'button_clicked':   // モーダル下部のボタン
+      reply(ev, {});
+      if (m.data.id === 'submit') document.getElementById('f').requestSubmit();
+      else request('close_modal', { cancelled: true }).catch(() => {});
+      break;
+    case 'close_modal':      // 開いたモーダルが閉じた (呼び出し元のウィジェットに届く)
+      reply(ev, {});
+      if (m.data && !m.data.cancelled && m.data.ver) {
+        try { await postToRoom(m.data); setStatus('ポップアップの内容を投稿しました'); } catch (e) { setStatus('投稿失敗: ' + e.message); }
+      } else setStatus('ポップアップは閉じられました');
+      break;
+    default:
+      reply(ev, {});
+  }
+});
+
+document.getElementById('f').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const v = values();
+  try {
+    if (isModal) { await request('close_modal', v); return; }   // モーダル側は値を返すだけ
+    await postToRoom(v);
+    setStatus('投稿しました');
+    document.getElementById('ver').value = ''; document.getElementById('note').value = '';
+  } catch (err) { setStatus('失敗: ' + err.message); }
+});
+
+async function openPopup() {
+  try {
+    await request('open_modal', {
+      type: 'm.custom', name: 'デプロイ申請 (ポップアップ)',
+      url: location.origin + location.pathname + '?modal=1&widgetId=$matrix_widget_id',
+      buttons: [{ id: 'submit', label: '送信', kind: 'm.primary' }, { id: 'cancel', label: 'キャンセル', kind: 'm.secondary' }],
+      data: {},
+    });
+    setStatus('ポップアップを開きました');
+  } catch (err) { setStatus('ポップアップ失敗: ' + err.message); }
+}
+document.getElementById('popup').addEventListener('click', openPopup);
+
+if (isModal) {   // モーダル内では下部ボタンを使うので、フォーム内のボタンは隠す
+  document.getElementById('submit').style.display = 'none';
+  document.getElementById('popup').style.display = 'none';
+  document.getElementById('title').style.display = 'none';
+}
+</script>
+</html>

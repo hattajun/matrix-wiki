@@ -1,0 +1,12 @@
+{
+  "name": "hubot-matrix-demo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Hubot 3.5 + hubot-matrix 2.0.1 で Matrix の表現を試すサンプル",
+  "dependencies": {
+    "coffee-script": "1.12",
+    "hubot": "3.5.0",
+    "hubot-matrix": "2.0.1",
+    "matrix-js-sdk": "9.11.0"
+  }
+}

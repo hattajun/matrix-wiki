@@ -1,0 +1,12 @@
+{
+  "default_server_config": {
+    "m.homeserver": { "base_url": "https://192.168.50.153:9443", "server_name": "matrix.test" }
+  },
+  "disable_custom_urls": true,
+  "disable_guests": true,
+  "brand": "Element",
+  "default_country_code": "JP",
+  "default_theme": "light",
+  "room_directory": { "servers": ["matrix.test"] },
+  "setting_defaults": { "language": "ja" }
+}

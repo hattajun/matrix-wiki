@@ -1,0 +1,25 @@
+# `generate` で作った homeserver.yaml に対して、検証環境で変更・追加した箇所だけを抜き出したもの。
+# (シークレット類は generate が自動生成する。ここには含めない)
+
+# 既定の sqlite3 から PostgreSQL に変更
+database:
+  name: psycopg2
+  args:
+    user: synapse
+    password: "<.env の POSTGRES_PASSWORD と同じ値>"
+    database: synapse
+    host: db
+    cp_min: 5
+    cp_max: 10
+
+# 連合 (他サーバとの接続) を使わない
+trusted_key_servers: []
+federation_domain_whitelist: []
+
+public_baseurl: "https://192.168.50.153:9443/"
+enable_registration: false
+
+# 検証で同じ IP から何度もログインするので、ログインの回数制限を緩める (本番では既定値に戻す)
+rc_login:
+  address: { per_second: 10, burst_count: 100 }
+  account: { per_second: 10, burst_count: 100 }

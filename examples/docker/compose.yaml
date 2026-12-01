@@ -1,0 +1,50 @@
+# Matrix 検証環境: Synapse + PostgreSQL + Element Web + Caddy (自己署名 HTTPS)
+# 入口は https://192.168.50.153:9443 の 1 つだけ (Element と Synapse の API を同じオリジンで出す)
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: synapse
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: synapse
+      # Synapse は C ロケールの DB を要求する
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --lc-collate=C --lc-ctype=C"
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U synapse"]
+      interval: 5s
+      retries: 10
+
+  synapse:
+    image: ghcr.io/element-hq/synapse:v1.166.0
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      UID: "1000"
+      GID: "1000"
+    volumes:
+      - ./synapse:/data
+
+  element:
+    image: ghcr.io/element-hq/element-web:v1.12.36
+    restart: unless-stopped
+    volumes:
+      - ./element-config.json:/app/config.json:ro
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "9443:9443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./widgets:/srv/widgets:ro
+      - caddy:/data
+
+volumes:
+  db:
+  caddy:

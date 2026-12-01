@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>操作パネル</title>
+<style>
+  html { background: #e8f0fe; }   /* チャット領域 (白) と区別するための淡い青 */
+  body { font: 14px/1.5 system-ui, sans-serif; margin: 0; padding: 10px 14px; min-height: 100vh; box-sizing: border-box;
+         color: #1b1d22; background: #e8f0fe; border-left: 5px solid #0467dd; }
+  .card { background: #fff; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  button { font: inherit; padding: 6px 14px; border-radius: 16px; border: 1px solid #c1c6cd; background: #fff; color: #1b1d22; cursor: pointer; }
+  button:hover { background: #f0f2f5; }
+  button.primary { background: #0467dd; border-color: #0467dd; color: #fff; }
+  button.ok { background: #007a61; border-color: #007a61; color: #fff; }
+  button.ng { background: #d51928; border-color: #d51928; color: #fff; }
+  button:disabled { opacity: .45; cursor: default; }
+  h2 { font-size: 12px; color: #5c6470; margin: 12px 0 6px; font-weight: 600; }
+  .card { display: flex; gap: 8px; align-items: center; padding: 6px 10px; border: 1px solid #e3e8f0; border-left: 4px solid #e8a400; border-radius: 6px; margin-bottom: 6px; }
+  .card .q { flex: 1; }
+  #status { color: #5c6470; font-size: 12px; margin-left: auto; }
+  #empty { color: #8d97a5; font-size: 13px; }
+</style>
+<div class="bar">
+  <button class="primary" data-say="!deploy staging">🚀 staging にデプロイ</button>
+  <button class="primary" data-say="!deploy production">🚀 production にデプロイ</button>
+  <button data-say="!card">📊 直近の結果</button>
+  <button data-say="!poll">🗳 投票を作る</button>
+  <button id="popup">📋 申請フォーム (ポップアップ)</button>
+  <span id="status">接続待ち…</span>
+</div>
+<h2>承認待ち (ボットの確認メッセージがここにボタン付きで並ぶ)</h2>
+<div id="pending"><span id="empty">承認待ちはありません</span></div>
+<script>
+// Element のルーム上部に固定する「操作パネル」。Widget API (postMessage) の最小実装。
+// - 上段のボタン: 押した本人の発言としてコマンドを投稿する
+// - 承認待ち: ボットの確認メッセージを見つけてボタン付きで並べ、押すと本人のリアクションを付ける
+const q = new URLSearchParams(location.search);
+const widgetId = q.get('widgetId');
+const myUserId = q.get('userId');
+const statusEl = document.getElementById('status');
+const setStatus = (t) => { statusEl.textContent = t; };
+let seq = 0;
+const waiting = new Map();
+function request(action, data) {
+  return new Promise((resolve, reject) => {
+    const requestId = 'w' + Date.now() + '-' + (seq++);
+    waiting.set(requestId, { resolve, reject });
+    window.parent.postMessage({ api: 'fromWidget', widgetId, requestId, action, data }, '*');
+    setTimeout(() => { if (waiting.delete(requestId)) reject(new Error('timeout: ' + action)); }, 15000);
+  });
+}
+const reply = (ev, response) => window.parent.postMessage({ ...ev.data, response }, '*');
+const say = (body) => request('send_event', { type: 'm.room.message', content: { msgtype: 'm.text', body } });
+
+// ---- 承認待ちの管理 ----
+const pending = new Map();   // 確認メッセージのイベント ID -> 表示用テキスト
+const resolved = new Set();  // 編集 (受付済み) になったイベント ID
+const seenPopup = new Set();
+function render() {
+  const box = document.getElementById('pending');
+  box.textContent = '';
+  if (!pending.size) { const s = document.createElement('span'); s.id = 'empty'; s.textContent = '承認待ちはありません'; box.append(s); return; }
+  for (const [eventId, text] of pending) {
+    const card = document.createElement('div'); card.className = 'card';
+    const label = document.createElement('span'); label.className = 'q'; label.textContent = text;
+    const mk = (cls, caption, key) => {
+      const b = document.createElement('button'); b.className = cls; b.textContent = caption;
+      b.onclick = async () => {
+        card.querySelectorAll('button').forEach((x) => { x.disabled = true; });   // 押したら即無効化
+        try {
+          await request('send_event', { type: 'm.reaction', content: { 'm.relates_to': { rel_type: 'm.annotation', event_id: eventId, key } } });
+          setStatus('送信しました: ' + key);
+        } catch (e) { setStatus('失敗: ' + e.message); card.querySelectorAll('button').forEach((x) => { x.disabled = false; }); }
+      };
+      return b;
+    };
+    card.append(label, mk('ok', '✅ 実行', '✅'), mk('ng', '❌ 中止', '❌'));
+    box.append(card);
+  }
+}
+function onRoomEvent(e, live) {
+  if (e.type !== 'm.room.message') return;
+  const c = e.content || {};
+  const rel = c['m.relates_to'] || {};
+  if (rel.rel_type === 'm.replace') {            // ボットが本文を書き換えた = 受付済み
+    resolved.add(rel.event_id);
+    if (pending.delete(rel.event_id)) render();
+    return;
+  }
+  const body = c.body || '';
+  const m = /^(.+) にデプロイしますか\?/.exec(body);
+  if (m && e.sender !== myUserId && !resolved.has(e.event_id)) {
+    pending.set(e.event_id, `🚀 ${m[1]} にデプロイしますか? (${e.sender})`);
+    render();
+    return;
+  }
+  // 自分が打った !popup でポップアップを開く
+  if (live && e.sender === myUserId && !seenPopup.has(e.event_id) && /^[!\/](form|popup)\s*$/i.test(body)) {
+    seenPopup.add(e.event_id);
+    openPopup();
+  }
+}
+async function loadHistory() {   // 開いた時点の承認待ちを過去の発言から復元する
+  try {
+    const r = await request('org.matrix.msc2876.read_events', { type: 'm.room.message', limit: 50 });
+    const events = (r.events || []).slice().sort((a, b) => a.origin_server_ts - b.origin_server_ts);
+    for (const e of events) { const rel = (e.content || {})['m.relates_to'] || {}; if (rel.rel_type === 'm.replace') resolved.add(rel.event_id); }
+    for (const e of events) onRoomEvent(e, false);
+  } catch (e) { setStatus('履歴の取得に失敗: ' + e.message); }
+}
+
+// ---- ポップアップ (form.html をモーダルで開き、閉じたら内容を投稿する) ----
+async function openPopup() {
+  try {
+    await request('open_modal', {
+      type: 'm.custom', name: 'デプロイ申請',
+      url: new URL('form.html', location.href).href.split('?')[0] + '?modal=1&widgetId=$matrix_widget_id',
+      buttons: [{ id: 'submit', label: '送信', kind: 'm.primary' }, { id: 'cancel', label: 'キャンセル', kind: 'm.secondary' }],
+      data: {},
+    });
+  } catch (err) { setStatus('ポップアップ失敗: ' + err.message); }
+}
+async function postForm(v) {
+  const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  const rows = [['環境', v.env], ['バージョン', v.ver], ['実施日', v.date], ['種別', v.kind], ['完了通知', v.notify ? 'あり' : 'なし'], ['備考', v.note || '-']];
+  await request('send_event', { type: 'm.room.message', content: {
+    msgtype: 'm.text', body: 'デプロイ申請\n' + rows.map(([k, x]) => `${k}: ${x}`).join('\n'),
+    format: 'org.matrix.custom.html',
+    formatted_body: '<b>📋 デプロイ申請</b><table>' + rows.map(([k, x]) => `<tr><th>${k}</th><td>${esc(x)}</td></tr>`).join('') + '</table>' } });
+}
+
+window.addEventListener('message', async (ev) => {
+  const m = ev.data;
+  if (!m || !m.api) return;
+  if (m.api === 'fromWidget' && m.response !== undefined) {
+    const w = waiting.get(m.requestId);
+    if (w) { waiting.delete(m.requestId); m.response && m.response.error ? w.reject(new Error(JSON.stringify(m.response.error))) : w.resolve(m.response); }
+    return;
+  }
+  if (m.api !== 'toWidget' || m.response !== undefined) return;
+  switch (m.action) {
+    case 'supported_api_versions':
+      reply(ev, { supported_versions: ['0.0.1', '0.0.2', 'org.matrix.msc2762', 'org.matrix.msc2871', 'org.matrix.msc2931', 'org.matrix.msc2974', 'org.matrix.msc2876', 'org.matrix.msc3819', 'town.robin.msc3846', 'org.matrix.msc3869', 'org.matrix.msc3973'] });
+      break;
+    case 'capabilities':
+      reply(ev, { capabilities: [
+        'org.matrix.msc2762.send.event:m.room.message', 'org.matrix.msc2762.send.event:m.room.message#m.text',
+        'org.matrix.msc2762.send.event:m.reaction',
+        'org.matrix.msc2762.receive.event:m.room.message', 'org.matrix.msc2762.receive.event:m.room.message#m.text'] });
+      break;
+    case 'notify_capabilities': {
+      reply(ev, {});
+      const ok = (m.data.approved || []);
+      setStatus(`承認された権限: ${ok.length} 件`);
+      if (ok.some((c) => c.includes('receive.event:m.room.message'))) loadHistory();
+      break;
+    }
+    case 'send_event':          // ルームに流れた発言
+      reply(ev, {});
+      onRoomEvent(m.data, true);
+      break;
+    case 'close_modal':
+      reply(ev, {});
+      if (m.data && !m.data.cancelled && m.data.ver) { try { await postForm(m.data); setStatus('申請を投稿しました'); } catch (e) { setStatus('投稿失敗: ' + e.message); } }
+      break;
+    default:
+      reply(ev, {});
+  }
+});
+
+document.querySelectorAll('button[data-say]').forEach((b) => b.addEventListener('click', async () => {
+  b.disabled = true;
+  try { await say(b.dataset.say); setStatus('投稿しました: ' + b.dataset.say); } catch (e) { setStatus('失敗: ' + e.message); }
+  setTimeout(() => { b.disabled = false; }, 1500);   // 連打防止
+}));
+document.getElementById('popup').addEventListener('click', openPopup);
+</script>
+</html>

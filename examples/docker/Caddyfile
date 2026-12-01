@@ -1,0 +1,14 @@
+{
+	auto_https disable_redirects
+	default_sni 192.168.50.153
+}
+https://192.168.50.153:9443 {
+	tls internal
+	reverse_proxy /_matrix/* synapse:8008
+	reverse_proxy /_synapse/* synapse:8008
+	handle_path /widgets/* {
+		root * /srv/widgets
+		file_server
+	}
+	reverse_proxy element:80
+}
